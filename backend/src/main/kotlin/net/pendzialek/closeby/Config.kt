@@ -28,7 +28,9 @@ data class Config(
     val androidCertSha256: String = "C1:CC:71:B3:FA:EA:B7:B1:A8:AA:8E:8A:CB:95:47:8E:2D:A6:FB:05:9E:F4:93:6C:26:BB:05:F7:11:38:6D:25",
 ) {
     companion object {
-        fun fromEnv(env: Map<String, String> = System.getenv()): Config {
+        fun fromEnv(rawEnv: Map<String, String> = System.getenv()): Config {
+            // Secrets may come as <NAME>_FILE, see SecretFiles.kt.
+            val env = resolveFileVariables(rawEnv)
             fun get(name: String) = env[name]?.takeIf { it.isNotBlank() }
             val defaults = Config()
             return Config(

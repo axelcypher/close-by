@@ -112,3 +112,7 @@ apps (`UPDATE_PACKAGES_WITHOUT_USER_ACTION`): phones check every six hours on
 Wi-Fi while the app is closed (`UpdateJob`), and the contact screen offers a
 newer version with a button, which also leads through that permission. The APK
 is also downloadable without login under `/download`.
+
+## Secrets as files
+
+`CLOSEBY_ADMIN_CODE`, `FIREBASE_SERVICE_ACCOUNT_B64`, `IMMICH_API_KEY`, `LIVEKIT_API_KEY` and `LIVEKIT_API_SECRET` can also come from a file via `<NAME>_FILE` (e.g. `LIVEKIT_API_SECRET_FILE=/run/secrets/livekit_api_secret`), see `backend/.../SecretFiles.kt`. A non-blank `<NAME>` wins, an empty file counts as unset, an unreadable file stops the start.
