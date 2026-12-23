@@ -5,6 +5,7 @@ import io.ktor.http.ContentType
 import io.ktor.http.HttpStatusCode
 import io.ktor.server.application.Application
 import io.ktor.server.application.ApplicationCall
+import io.ktor.server.application.log
 import io.ktor.server.auth.authenticate
 import io.ktor.server.auth.principal
 import io.ktor.server.http.content.staticFiles
@@ -25,6 +26,7 @@ import io.ktor.server.routing.put
 import io.ktor.server.routing.route
 import io.ktor.server.routing.routing
 import io.ktor.server.websocket.webSocket
+import io.ktor.util.cio.ChannelIOException
 import io.ktor.websocket.CloseReason
 import io.ktor.websocket.Frame
 import io.ktor.websocket.close
@@ -70,6 +72,7 @@ import net.pendzialek.closeby.api.StartCallRequest
 import net.pendzialek.closeby.api.StatusReport
 import net.pendzialek.closeby.api.UpdateMeRequest
 import java.io.File
+import java.io.IOException
 import kotlin.time.Duration.Companion.seconds
 
 const val DEVICE_AUTH = "device"
@@ -236,6 +239,11 @@ private fun Route.realtime(services: Services) {
             for (frame in incoming) {
                 // clients only listen; anything they send is ignored
             }
+        } catch (e: IOException) {
+            // Gone without a goodbye (standby, no WiFi): no pong came back, the device is just offline.
+            // Ktor logs any other exception from here as an error; this one also ends the connection.
+            call.application.log.info("device {} lost: {}", deviceId, e.message)
+            throw ChannelIOException("device lost", e)
         } finally {
             // the session's coroutine is usually cancelled by now
             withContext(NonCancellable) {
