@@ -1,5 +1,5 @@
 import { Room, RoomEvent, Track, type RemoteTrack } from "livekit-client";
-import { api, storedToken, storeToken, type CallParty, type Me, type ServerEvent } from "./api";
+import { ApiError, api, storedToken, storeToken, type CallParty, type Me, type ServerEvent } from "./api";
 import { ringer } from "./ringer";
 
 type CallPhase =
@@ -23,11 +23,15 @@ export const call = $state<{ state: CallPhase; remoteVideo: RemoteTrack | null; 
   camOn: true,
 });
 
+/** The server gives up after 45 s; its message may have been lost on the way. */
+const RING_TIMEOUT_MS = 60_000;
+
 let room: Room | null = null;
 let socket: WebSocket | null = null;
 let retryMs = 1000;
 let endedTimer: ReturnType<typeof setTimeout> | undefined;
 let peerTimer: ReturnType<typeof setTimeout> | undefined;
+let ringTimer: ReturnType<typeof setTimeout> | undefined;
 
 // ---- session ----
 
@@ -42,6 +46,8 @@ export async function signOut() {
 }
 
 export function logout() {
+  // the server ends the calls of a removed device; picture and sound must not go on here either
+  if (call.state.phase !== "idle" && call.state.phase !== "ended") finish(peerName(call.state), "Gespräch beendet");
   storeToken(null);
   socket?.close();
   socket = null;
@@ -92,6 +98,10 @@ function handleEvent(event: ServerEvent) {
       if (state.phase !== "idle" && state.phase !== "ended") return; // busy; the server ends it after the timeout
       call.state = { phase: "incoming", callId: event.callId!, peer: event.from! };
       ringer.start();
+      clearTimeout(ringTimer);
+      ringTimer = setTimeout(() => {
+        if (call.state.phase === "incoming" && call.state.callId === event.callId) finish(event.from!.name, "nicht erreicht");
+      }, RING_TIMEOUT_MS);
       notifyIncoming(event.from!.name);
       break;
     case "call.accepted":
@@ -110,9 +120,8 @@ function handleEvent(event: ServerEvent) {
       break;
     case "call.ended": {
       if (!("callId" in state) || state.callId !== event.callId) return;
-      const peer = state.phase === "incoming" ? state.peer.name : state.peer;
       const message = { missed: "nicht erreicht", declined: "abgelehnt", cancelled: "aufgelegt" }[event.reason ?? ""] ?? "Gespräch beendet";
-      finish(peer, message);
+      finish(peerName(state), message);
       break;
     }
   }
@@ -151,6 +160,7 @@ function notifyIncoming(name: string) {
 
 export async function startCall(frameId: string, frameName: string) {
   call.state = { phase: "outgoing", peer: frameName };
+  let callId: string | undefined;
   try {
     const join = await api.startCall(frameId);
     if (call.state.phase !== "outgoing") {
@@ -158,11 +168,15 @@ export async function startCall(frameId: string, frameName: string) {
       await api.endCall(join.callId).catch(() => {});
       return;
     }
-    call.state = { phase: "outgoing", callId: join.callId, peer: frameName };
+    callId = join.callId;
+    call.state = { phase: "outgoing", callId, peer: frameName };
     await joinRoom(join.livekitUrl, join.token);
   } catch (e) {
+    if (callId && !isCurrent(callId)) return; // over already, perhaps the next call is running
     const busy = e instanceof Error && /busy|unreachable/.test(e.message);
     finish(frameName, busy ? "ist gerade nicht erreichbar" : "Anruf fehlgeschlagen");
+    // or the frame rings on, and whoever answers sits there alone
+    if (callId) await api.endCall(callId).catch(() => {});
   }
 }
 
@@ -170,12 +184,22 @@ export async function acceptCall() {
   const state = call.state;
   if (state.phase !== "incoming") return;
   ringer.stop();
+  // right away, so that a double click does not accept twice
+  call.state = { phase: "active", callId: state.callId, peer: state.peer.name };
   try {
     const join = await api.acceptCall(state.callId);
-    call.state = { phase: "active", callId: state.callId, peer: state.peer.name };
+    if (!isCurrent(state.callId)) {
+      // hung up while the request was running; the server may have seen that first and refused it
+      await api.endCall(state.callId).catch(() => {});
+      return;
+    }
     await joinRoom(join.livekitUrl, join.token);
-  } catch {
+  } catch (e) {
+    if (!isCurrent(state.callId)) return;
     finish(state.peer.name, "Anruf fehlgeschlagen");
+    // refused: the call is over or somebody else has it, perhaps another window of this device
+    const refused = e instanceof ApiError && e.status < 500;
+    if (!refused) await api.endCall(state.callId).catch(() => {});
   }
 }
 
@@ -190,8 +214,7 @@ export async function declineCall() {
 export async function hangUp() {
   const state = call.state;
   const callId = "callId" in state ? state.callId : undefined;
-  const peer = state.phase === "incoming" ? state.peer.name : "peer" in state ? state.peer : "";
-  finish(peer, "Gespräch beendet");
+  finish(peerName(state), "Gespräch beendet");
   if (callId) await api.endCall(callId).catch(() => {});
 }
 
@@ -236,8 +259,18 @@ async function joinRoom(url: string, token: string) {
   session.revision++; // local preview changed
 }
 
+function peerName(state: CallPhase) {
+  return state.phase === "incoming" ? state.peer.name : "peer" in state ? state.peer : "";
+}
+
+/** Still in this call? While a request runs it may end, and the next one may begin. */
+function isCurrent(callId: string) {
+  return "callId" in call.state && call.state.callId === callId;
+}
+
 function finish(peer: string, message: string) {
   ringer.stop();
+  clearTimeout(ringTimer);
   clearTimeout(peerTimer);
   room?.disconnect();
   room = null;

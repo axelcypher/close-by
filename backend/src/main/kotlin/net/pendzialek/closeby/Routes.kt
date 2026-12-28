@@ -225,8 +225,13 @@ private fun Route.publicRoutes(services: Services) {
 private fun Route.realtime(services: Services) {
     webSocket("/api/ws") {
         // browsers can't send headers on websockets: the token comes as first message
-        val first = withTimeoutOrNull(10.seconds) { incoming.receiveCatching().getOrNull() } as? Frame.Text
-        val auth = first?.let { runCatching { apiJson.decodeFromString(Event.serializer(), it.readText()) }.getOrNull() }
+        val first = withTimeoutOrNull(10.seconds) { incoming.receiveCatching().getOrNull() }
+        if (first == null) {
+            // stuck in a dead spot; the clients sign out for good on VIOLATED_POLICY, so ask them to try again
+            close(CloseReason(CloseReason.Codes.TRY_AGAIN_LATER, "no sign-in"))
+            return@webSocket
+        }
+        val auth = (first as? Frame.Text)?.let { runCatching { apiJson.decodeFromString(Event.serializer(), it.readText()) }.getOrNull() }
         val principal = auth?.takeIf { it.type == EventTypes.AUTH }?.token?.let { services.authenticate(it) }
         if (principal == null) {
             close(CloseReason(CloseReason.Codes.VIOLATED_POLICY, "unauthorized"))
@@ -236,6 +241,7 @@ private fun Route.realtime(services: Services) {
         if (services.hub.add(deviceId, this)) services.hub.broadcast(presence(deviceId, true))
         try {
             send(Frame.Text(apiJson.encodeToString(Event.serializer(), Event(EventTypes.READY))))
+            services.calls.catchUp(principal.device) { send(Frame.Text(apiJson.encodeToString(Event.serializer(), it))) }
             for (frame in incoming) {
                 // clients only listen; anything they send is ignored
             }
@@ -269,7 +275,7 @@ private fun Route.deviceRoutes(services: Services) {
         // signing out revokes this device's token
         val device = call.device()
         store.deleteDevice(device.id)
-        services.hub.disconnect(device.id)
+        services.calls.revoke(listOf(device))
         call.respond(HttpStatusCode.NoContent)
     }
 
@@ -477,7 +483,7 @@ private fun Route.adminRoutes(services: Services) {
         val frames = store.framesOfPerson(person.id)
         val devices = store.devicesOfPerson(person.id)
         store.deletePerson(person.id)
-        devices.forEach { services.hub.disconnect(it.id) }
+        services.calls.revoke(devices)
         frames.forEach { services.notifyFrame(it.deviceId) }
         call.respond(HttpStatusCode.NoContent)
     }
@@ -495,7 +501,7 @@ private fun Route.adminRoutes(services: Services) {
         call.requireAdmin(services)
         val device = store.device(call.parameters["id"]!!) ?: notFound()
         store.deleteDevice(device.id)
-        services.hub.disconnect(device.id)
+        services.calls.revoke(listOf(device))
         call.respond(HttpStatusCode.NoContent)
     }
 

@@ -24,6 +24,7 @@ import net.pendzialek.closeby.CloseByApp
 import net.pendzialek.closeby.api.DeviceStatus
 import net.pendzialek.closeby.call.CallController
 import net.pendzialek.closeby.call.CallUi
+import net.pendzialek.closeby.call.RING_TIMEOUT_MS
 import net.pendzialek.closeby.api.EndReasons
 import net.pendzialek.closeby.api.Event
 import net.pendzialek.closeby.api.EventTypes
@@ -221,6 +222,7 @@ class FrameController(private val app: CloseByApp) : CallController {
         touched()
         _state.update { it.copy(call = CallUi.Outgoing(contact.name, Images.personPicture(contact.personId, contact.avatarVersion))) }
         scope.launch {
+            var callId: String? = null
             try {
                 val join = api.startCall(contact.personId)
                 if (_state.value.call !is CallUi.Outgoing) {
@@ -228,12 +230,22 @@ class FrameController(private val app: CloseByApp) : CallController {
                     runCatching { api.endCall(join.callId) }
                     return@launch
                 }
+                callId = join.callId
                 _state.update { it.copy(call = (it.call as CallUi.Outgoing).copy(callId = join.callId)) }
                 callSession.join(join, _state.value.config?.settings?.volume)
-            } catch (e: ApiException) {
-                finish(contact.name, if (e.status == 409) "ist gerade nicht erreichbar" else "Anruf hat nicht geklappt")
-            } catch (_: Exception) {
-                finish(contact.name, "Keine Verbindung zum Internet")
+            } catch (e: Exception) {
+                val id = callId
+                if (id != null && !isCurrent(id)) return@launch // over already, perhaps the next call is running
+                finish(
+                    contact.name,
+                    when {
+                        e !is ApiException -> "Keine Verbindung zum Internet"
+                        e.status == 409 -> "ist gerade nicht erreichbar"
+                        else -> "Anruf hat nicht geklappt"
+                    },
+                )
+                // or the phones ring on, and whoever answers sits there alone
+                if (id != null) runCatching { api.endCall(id) }
             }
         }
     }
@@ -244,9 +256,18 @@ class FrameController(private val app: CloseByApp) : CallController {
         _state.update { it.copy(call = CallUi.Active(incoming.callId, incoming.name)) }
         scope.launch {
             try {
-                callSession.join(api.acceptCall(incoming.callId), _state.value.config?.settings?.volume)
-            } catch (_: Exception) {
+                val join = api.acceptCall(incoming.callId)
+                if (!isCurrent(incoming.callId)) {
+                    // hung up while the request was running; the server may have seen that first and refused it
+                    runCatching { api.endCall(incoming.callId) }
+                    return@launch
+                }
+                callSession.join(join, _state.value.config?.settings?.volume)
+            } catch (e: Exception) {
+                if (!isCurrent(incoming.callId)) return@launch
                 finish(incoming.name, "Anruf hat nicht geklappt")
+                // refused (4xx): the call is over or another device has it
+                if (e !is ApiException || e.status >= 500) runCatching { api.endCall(incoming.callId) }
             }
         }
     }
@@ -283,19 +304,21 @@ class FrameController(private val app: CloseByApp) : CallController {
             EventTypes.FRAME_COMMAND -> event.command?.let(onCommand)
             EventTypes.CALL_INCOMING -> {
                 val from = event.from ?: return
+                val callId = event.callId ?: return
                 if (call != CallUi.None && call !is CallUi.Ended) return // busy; the backend times it out
                 touched()
                 if (!app.uiVisible) onIncomingWhileHidden(from.name)
                 val auto = event.autoAnswer == true
                 val version = _state.value.config?.contacts?.find { it.personId == from.id }?.avatarVersion
-                _state.update { it.copy(call = CallUi.Incoming(event.callId!!, from.name, Images.personPicture(from.id, version), auto)) }
+                _state.update { it.copy(call = CallUi.Incoming(callId, from.name, Images.personPicture(from.id, version), auto)) }
                 if (auto) {
                     scope.launch {
                         delay(3_000)
-                        if ((_state.value.call as? CallUi.Incoming)?.callId == event.callId) accept()
+                        if ((_state.value.call as? CallUi.Incoming)?.callId == callId) accept()
                     }
                 } else {
                     startRinging()
+                    stopRingingLater(callId, from.name)
                 }
             }
             EventTypes.CALL_ACCEPTED -> if (call is CallUi.Outgoing && call.callId == event.callId) {
@@ -318,6 +341,23 @@ class FrameController(private val app: CloseByApp) : CallController {
                 }
                 finish(name, message)
             }
+        }
+    }
+
+    /** Still in this call? While a request runs it may end, and the next one may begin. */
+    private fun isCurrent(callId: String) = when (val call = _state.value.call) {
+        is CallUi.Outgoing -> call.callId == callId
+        is CallUi.Incoming -> call.callId == callId
+        is CallUi.Active -> call.callId == callId
+        else -> false
+    }
+
+    /** The server gives up after 45 s, but its message may have been lost on the way. */
+    private fun stopRingingLater(callId: String, name: String) {
+        scope.launch {
+            delay(RING_TIMEOUT_MS)
+            val call = _state.value.call
+            if (call is CallUi.Incoming && call.callId == callId) finish(name, "ist gerade nicht erreichbar")
         }
     }
 

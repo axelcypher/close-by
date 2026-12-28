@@ -2,6 +2,7 @@ package net.pendzialek.closeby
 
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
+import org.slf4j.LoggerFactory
 import java.sql.Connection
 import java.sql.DriverManager
 import java.sql.ResultSet
@@ -38,6 +39,13 @@ class Db(path: String) : AutoCloseable {
 
     private fun migrate() = txBlocking {
         val current = one("PRAGMA user_version") { it.getInt(1) } ?: 0
+        if (current > MIGRATIONS.size) {
+            // A rollback to this older build. Start anyway, calls matter more than columns we don't know.
+            // Never lower the version: the newer build would run its migrations a second time and fail.
+            LoggerFactory.getLogger(Db::class.java)
+                .warn("database has version {}, newer than the {} of this build; leaving it as it is", current, MIGRATIONS.size)
+            return@txBlocking
+        }
         MIGRATIONS.drop(current).forEach { script ->
             script.split(";").map { it.trim() }.filter { it.isNotEmpty() }.forEach { exec(it) }
         }
@@ -48,7 +56,10 @@ class Db(path: String) : AutoCloseable {
     override fun close() = connection.close()
 
     companion object {
-        /** Append only; each entry runs once, tracked by PRAGMA user_version. */
+        /**
+         * Append only; each entry runs once, tracked by PRAGMA user_version. An older build must be
+         * able to run on the result (rollback): add tables and nullable or defaulted columns only.
+         */
         private val MIGRATIONS = listOf(
             """
             CREATE TABLE persons (
