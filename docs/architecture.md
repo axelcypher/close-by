@@ -77,7 +77,8 @@ tokens must not end up in access logs as query strings). Close code 1008 means
 the token is not valid (any more) and the client signs out; without a sign-in
 within ten seconds the backend closes with 1013 and the client tries again.
 After `ready` the backend repeats what the device may have missed: the end of
-its last calls and a call that rings right now. Server events:
+its last calls and a call that rings right now. Messages to the backend are
+limited to 64 KB, like the requests that need no sign-in. Server events:
 `call.incoming`, `call.accepted`, `call.declined`, `call.ended`, `call.taken`,
 `config.changed`.
 

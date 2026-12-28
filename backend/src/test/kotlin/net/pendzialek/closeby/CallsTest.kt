@@ -209,6 +209,17 @@ class CallsTest {
         calls.accept(phone, second)
     }
 
+    @Test
+    fun `a second tab of the same device stops ringing too`() = runBlocking<Unit> {
+        val pc = person("Bob", DeviceKind.DESKTOP)
+        val frame = frame(pc to false)
+        val tab = listen(pc)
+        calls.decline(pc, ring(frame, pc))
+        assertEquals(listOf("call.incoming", "call.ended:declined"), tab.heard())
+        calls.accept(pc, ring(frame, pc))
+        assertEquals(listOf("call.incoming", "call.taken"), tab.heard())
+    }
+
     // ---- who may do what ----
 
     @Test

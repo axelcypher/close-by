@@ -103,6 +103,8 @@ fun Application.closeby(services: Services) {
     install(WebSockets) {
         pingPeriod = 20.seconds
         timeout = 30.seconds
+        // clients only send their sign-in
+        maxFrameSize = MAX_MESSAGE_BYTES
     }
     install(StatusPages) {
         exception<ApiException> { call, e -> call.respond(e.status, ApiError(e.message ?: "error")) }

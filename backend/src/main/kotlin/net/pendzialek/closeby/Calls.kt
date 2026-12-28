@@ -116,6 +116,8 @@ class Calls(
             call to call.callees.filter { it.id != device.id }
         }
         hub.send(call.caller.id, Event(EventTypes.CALL_ACCEPTED, callId = callId))
+        // its other windows ring as well; the one that accepted ignores this
+        hub.send(device.id, Event(EventTypes.CALL_TAKEN, callId = callId))
         notify(others, Event(EventTypes.CALL_TAKEN, callId = callId))
         return join(call, device, call.to.name)
     }
@@ -128,6 +130,8 @@ class Calls(
             remove(call, EndReasons.DECLINED)
         }
         hub.send(call.caller.id, Event(EventTypes.CALL_DECLINED, callId = callId))
+        // its other windows ring as well; the one that declined ignores this
+        hub.send(device.id, ended(callId, EndReasons.DECLINED))
         notify(call.callees.filter { it.id != device.id }, ended(callId, EndReasons.DECLINED))
         rooms.close(callId)
     }
