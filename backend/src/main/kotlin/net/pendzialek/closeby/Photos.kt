@@ -195,6 +195,7 @@ class PhotoService(
     private val previews = File(cacheDir, "previews").apply { mkdirs() }
     private val albums = mutableMapOf<String, Pair<Long, List<SlideshowPhoto>>>()
     private val mutex = Mutex()
+    private val writing = Mutex()
 
     suspend fun albums() = source.albums()
 
@@ -219,10 +220,14 @@ class PhotoService(
         val file = File(previews, "$assetId.jpg")
         if (file.exists()) return withContext(Dispatchers.IO) { file.readBytes() }
         val bytes = source.preview(assetId)
-        withContext(Dispatchers.IO) {
-            val partial = File(previews, "$assetId.part")
-            partial.writeBytes(bytes)
-            partial.renameTo(file)
+        // one at a time: two frames loading the same new photo would write into the same partial file
+        writing.withLock {
+            withContext(Dispatchers.IO) {
+                if (file.exists()) return@withContext
+                val partial = File(previews, "$assetId.part")
+                partial.writeBytes(bytes)
+                partial.renameTo(file)
+            }
         }
         return bytes
     }

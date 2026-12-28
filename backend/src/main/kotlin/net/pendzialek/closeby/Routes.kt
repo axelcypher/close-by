@@ -9,8 +9,10 @@ import io.ktor.server.application.log
 import io.ktor.server.auth.authenticate
 import io.ktor.server.auth.principal
 import io.ktor.server.http.content.staticFiles
+import io.ktor.server.plugins.BadRequestException
 import io.ktor.server.request.contentType
 import io.ktor.server.request.receive
+import io.ktor.server.request.receiveChannel
 import io.ktor.server.response.cacheControl
 import io.ktor.server.response.respond
 import io.ktor.server.response.respondBytes
@@ -27,11 +29,14 @@ import io.ktor.server.routing.route
 import io.ktor.server.routing.routing
 import io.ktor.server.websocket.webSocket
 import io.ktor.util.cio.ChannelIOException
+import io.ktor.utils.io.readRemaining
 import io.ktor.websocket.CloseReason
 import io.ktor.websocket.Frame
 import io.ktor.websocket.close
 import io.ktor.websocket.readText
 import kotlinx.coroutines.NonCancellable
+import kotlinx.io.readByteArray
+import kotlinx.serialization.SerializationException
 import kotlinx.serialization.json.add
 import kotlinx.serialization.json.addJsonObject
 import kotlinx.serialization.json.buildJsonArray
@@ -81,6 +86,9 @@ private const val PAIRING_TTL_MS = 10 * 60 * 1000L
 private const val INVITE_TTL_MS = 7 * 24 * 60 * 60 * 1000L
 private const val MAX_AVATAR_BYTES = 2 * 1024 * 1024
 private const val MAX_PHOTO_BYTES = 30 * 1024 * 1024
+
+/** For everything a stranger can send: the sign-in on the websocket, registration, pairing. */
+const val MAX_MESSAGE_BYTES = 64 * 1024L
 private const val LAST_SEEN_THROTTLE_MS = 30_000L
 
 data class DevicePrincipal(val device: Device)
@@ -124,7 +132,7 @@ private fun Route.publicRoutes(services: Services) {
     val config = services.config
 
     post("/api/register") {
-        val request = call.receive<RegisterRequest>()
+        val request = call.receiveSmall<RegisterRequest>()
         val personName = request.person.name.cleanName()
         val deviceName = request.device.name.cleanName()
         if (request.device.kind == DeviceKind.FRAME) badRequest("frames pair via /api/pairing/start")
@@ -152,7 +160,7 @@ private fun Route.publicRoutes(services: Services) {
     }
 
     post("/api/pairing/start") {
-        val request = call.receive<PairingStartRequest>()
+        val request = call.receiveSmall<PairingStartRequest>()
         val pollSecret = Secrets.newToken()
         val response = PairingStartResponse(
             pairingId = Secrets.newId(),
@@ -225,8 +233,13 @@ private fun Route.publicRoutes(services: Services) {
 private fun Route.realtime(services: Services) {
     webSocket("/api/ws") {
         // browsers can't send headers on websockets: the token comes as first message
-        val first = withTimeoutOrNull(10.seconds) { incoming.receiveCatching().getOrNull() } as? Frame.Text
-        val auth = first?.let { runCatching { apiJson.decodeFromString(Event.serializer(), it.readText()) }.getOrNull() }
+        val first = withTimeoutOrNull(10.seconds) { incoming.receiveCatching().getOrNull() }
+        if (first == null) {
+            // stuck in a dead spot; the clients sign out for good on VIOLATED_POLICY, so ask them to try again
+            close(CloseReason(CloseReason.Codes.TRY_AGAIN_LATER, "no sign-in"))
+            return@webSocket
+        }
+        val auth = (first as? Frame.Text)?.let { runCatching { apiJson.decodeFromString(Event.serializer(), it.readText()) }.getOrNull() }
         val principal = auth?.takeIf { it.type == EventTypes.AUTH }?.token?.let { services.authenticate(it) }
         if (principal == null) {
             close(CloseReason(CloseReason.Codes.VIOLATED_POLICY, "unauthorized"))
@@ -236,6 +249,7 @@ private fun Route.realtime(services: Services) {
         if (services.hub.add(deviceId, this)) services.hub.broadcast(presence(deviceId, true))
         try {
             send(Frame.Text(apiJson.encodeToString(Event.serializer(), Event(EventTypes.READY))))
+            services.calls.catchUp(principal.device) { send(Frame.Text(apiJson.encodeToString(Event.serializer(), it))) }
             for (frame in incoming) {
                 // clients only listen; anything they send is ignored
             }
@@ -269,7 +283,7 @@ private fun Route.deviceRoutes(services: Services) {
         // signing out revokes this device's token
         val device = call.device()
         store.deleteDevice(device.id)
-        services.hub.disconnect(device.id)
+        services.calls.revoke(listOf(device))
         call.respond(HttpStatusCode.NoContent)
     }
 
@@ -477,7 +491,7 @@ private fun Route.adminRoutes(services: Services) {
         val frames = store.framesOfPerson(person.id)
         val devices = store.devicesOfPerson(person.id)
         store.deletePerson(person.id)
-        devices.forEach { services.hub.disconnect(it.id) }
+        services.calls.revoke(devices)
         frames.forEach { services.notifyFrame(it.deviceId) }
         call.respond(HttpStatusCode.NoContent)
     }
@@ -495,7 +509,7 @@ private fun Route.adminRoutes(services: Services) {
         call.requireAdmin(services)
         val device = store.device(call.parameters["id"]!!) ?: notFound()
         store.deleteDevice(device.id)
-        services.hub.disconnect(device.id)
+        services.calls.revoke(listOf(device))
         call.respond(HttpStatusCode.NoContent)
     }
 
@@ -545,6 +559,17 @@ private suspend fun ApplicationCall.frame(services: Services): PhotoFrame {
 private suspend fun ApplicationCall.requireAdmin(services: Services): Person {
     val personId = device().personId ?: forbidden()
     return services.store.person(personId)?.takeIf { it.isAdmin } ?: forbidden()
+}
+
+/** JSON from somebody who is not signed in: reads no more than [MAX_MESSAGE_BYTES], whatever is announced. */
+private suspend inline fun <reified T> ApplicationCall.receiveSmall(): T {
+    val body = receiveChannel().readRemaining(MAX_MESSAGE_BYTES + 1).readByteArray()
+    if (body.size > MAX_MESSAGE_BYTES) throw ApiException(HttpStatusCode.PayloadTooLarge, "too large")
+    return try {
+        apiJson.decodeFromString<T>(body.decodeToString())
+    } catch (e: SerializationException) {
+        throw BadRequestException("bad request", e)
+    }
 }
 
 private suspend fun ApplicationCall.receiveAvatar(): Avatar {

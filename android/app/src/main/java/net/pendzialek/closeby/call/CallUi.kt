@@ -24,6 +24,9 @@ sealed interface CallUi {
     data class Ended(val name: String, val message: String) : CallUi
 }
 
+/** An incoming call nobody answered is over by then, whether the server's message arrived or not. */
+const val RING_TIMEOUT_MS = 60_000L
+
 /** What [CallScreen] needs from whoever runs the call. */
 interface CallController {
     val callSession: CallSession

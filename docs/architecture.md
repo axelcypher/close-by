@@ -65,11 +65,20 @@ caller                      backend                         callee device(s)
 Unanswered calls end as `missed` after `CALL_RING_TIMEOUT_SECONDS`.
 `POST /api/calls/{id}/decline` ends the call for all callee devices.
 
+Removing a person or device ends the calls it is in. A client that cannot join
+the room after starting or accepting a call ends it on the backend, and stops
+ringing by itself after 60 seconds.
+
 ## Realtime channel
 
 `GET /api/ws` (WebSocket). The first client message must be
 `{"type":"auth","token":"..."}` (browsers can't set headers on WebSockets, and
-tokens must not end up in access logs as query strings). Server events:
+tokens must not end up in access logs as query strings). Close code 1008 means
+the token is not valid (any more) and the client signs out; without a sign-in
+within ten seconds the backend closes with 1013 and the client tries again.
+After `ready` the backend repeats what the device may have missed: the end of
+its last calls and a call that rings right now. Messages to the backend are
+limited to 64 KB, like the requests that need no sign-in. Server events:
 `call.incoming`, `call.accepted`, `call.declined`, `call.ended`, `call.taken`,
 `config.changed`.
 
