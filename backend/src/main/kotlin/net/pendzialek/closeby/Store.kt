@@ -185,14 +185,19 @@ class Store(private val db: Db, private val clock: () -> Long = System::currentT
 
     // ---- pairing ----
 
-    suspend fun createPairing(id: String, code: String, pollHash: String, kind: DeviceKind, name: String, expiresAt: Long) =
-        db.tx {
-            exec("DELETE FROM pairings WHERE expires_at <= ?", now())
-            exec(
-                "INSERT INTO pairings (id, code, poll_hash, kind, name, expires_at) VALUES (?, ?, ?, ?, ?, ?)",
-                id, code, pollHash, kind.dbName, name, expiresAt,
-            )
-        }
+    /** False when [maxOpen] pairings are waiting already. */
+    suspend fun createPairing(
+        id: String, code: String, pollHash: String, kind: DeviceKind, name: String, expiresAt: Long, maxOpen: Int = Int.MAX_VALUE,
+    ): Boolean = db.tx {
+        exec("DELETE FROM pairings WHERE expires_at <= ?", now())
+        val open = one("SELECT COUNT(*) FROM pairings") { it.getInt(1) } ?: 0
+        if (open >= maxOpen) return@tx false
+        exec(
+            "INSERT INTO pairings (id, code, poll_hash, kind, name, expires_at) VALUES (?, ?, ?, ?, ?, ?)",
+            id, code, pollHash, kind.dbName, name, expiresAt,
+        )
+        true
+    }
 
     suspend fun pairing(id: String): Pairing? =
         db.tx { one("SELECT * FROM pairings WHERE id = ? AND expires_at > ?", id, now(), map = ::toPairing) }
