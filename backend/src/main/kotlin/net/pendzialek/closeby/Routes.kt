@@ -85,9 +85,10 @@ import kotlin.time.Duration.Companion.seconds
 const val DEVICE_AUTH = "device"
 
 private const val PAIRING_TTL_MS = 10 * 60 * 1000L
+private const val MAX_OPEN_PAIRINGS = 100
 private const val INVITE_TTL_MS = 7 * 24 * 60 * 60 * 1000L
-private const val MAX_AVATAR_BYTES = 2 * 1024 * 1024
-private const val MAX_PHOTO_BYTES = 30 * 1024 * 1024
+private const val MAX_AVATAR_BYTES = 2 * 1024 * 1024L
+private const val MAX_PHOTO_BYTES = 30 * 1024 * 1024L
 
 /** For everything a stranger can send: the sign-in on the websocket, registration, pairing. */
 const val MAX_MESSAGE_BYTES = 64 * 1024L
@@ -144,7 +145,9 @@ private fun Route.publicRoutes(services: Services) {
         val isAdmin = when {
             request.adminCode != null -> {
                 val expected = config.adminCode ?: forbidden()
-                if (!Secrets.constantTimeEquals(request.adminCode!!, expected)) forbidden()
+                val valid = services.adminCodeAttempts.attempt { Secrets.constantTimeEquals(request.adminCode!!, expected) }
+                    ?: throw ApiException(HttpStatusCode.TooManyRequests, "too many wrong codes, try again in 15 minutes")
+                if (!valid) forbidden()
                 true
             }
             request.code != null -> false
@@ -172,10 +175,11 @@ private fun Route.publicRoutes(services: Services) {
             pollSecret = pollSecret,
             expiresAt = store.now() + PAIRING_TTL_MS,
         )
-        store.createPairing(
+        val created = store.createPairing(
             response.pairingId, response.code, Secrets.sha256(pollSecret),
-            request.kind, request.name.cleanName(), response.expiresAt,
+            request.kind, request.name.cleanName(), response.expiresAt, MAX_OPEN_PAIRINGS,
         )
+        if (!created) throw ApiException(HttpStatusCode.TooManyRequests, "too many open pairings, try again in 10 minutes")
         call.respond(response)
     }
 
@@ -342,8 +346,8 @@ private fun Route.deviceRoutes(services: Services) {
         val albumId = frame.albumId ?: throw ApiException(HttpStatusCode.Conflict, "no album")
         val type = call.request.contentType().withoutParameters()
         if (type.contentType != "image") badRequest("only images")
-        val bytes = call.receive<ByteArray>()
-        if (bytes.isEmpty() || bytes.size > MAX_PHOTO_BYTES) badRequest("photo must be 1 byte to 30 MB")
+        val bytes = call.receiveBytes(MAX_PHOTO_BYTES)
+        if (bytes == null || bytes.isEmpty()) badRequest("photo must be 1 byte to 30 MB")
         val extension = type.contentSubtype.substringAfter('+').ifBlank { "jpg" }
         services.photos.add(albumId, bytes, type.toString(), "closeby-${store.now()}.$extension", call.takenAt(store.now()))
         services.hub.send(frame.deviceId, Event(EventTypes.CONFIG_CHANGED))
@@ -585,10 +589,13 @@ private fun ApplicationCall.takenAt(now: Long): Instant {
     return taken?.takeIf { it > Instant.EPOCH && it <= upload } ?: upload
 }
 
-/** JSON from somebody who is not signed in: reads no more than [MAX_MESSAGE_BYTES], whatever is announced. */
+/** The body, or null if it is larger than [max]: reads no more than that, whatever is announced. */
+private suspend fun ApplicationCall.receiveBytes(max: Long): ByteArray? =
+    receiveChannel().readRemaining(max + 1).readByteArray().takeIf { it.size <= max }
+
+/** JSON from somebody who is not signed in. */
 private suspend inline fun <reified T> ApplicationCall.receiveSmall(): T {
-    val body = receiveChannel().readRemaining(MAX_MESSAGE_BYTES + 1).readByteArray()
-    if (body.size > MAX_MESSAGE_BYTES) throw ApiException(HttpStatusCode.PayloadTooLarge, "too large")
+    val body = receiveBytes(MAX_MESSAGE_BYTES) ?: throw ApiException(HttpStatusCode.PayloadTooLarge, "too large")
     return try {
         apiJson.decodeFromString<T>(body.decodeToString())
     } catch (e: SerializationException) {
@@ -599,8 +606,8 @@ private suspend inline fun <reified T> ApplicationCall.receiveSmall(): T {
 private suspend fun ApplicationCall.receiveAvatar(): Avatar {
     val type = request.contentType().withoutParameters()
     if (type !in AVATAR_TYPES) badRequest("avatar must be jpeg, png or webp")
-    val bytes = receive<ByteArray>()
-    if (bytes.isEmpty() || bytes.size > MAX_AVATAR_BYTES) badRequest("avatar must be 1 byte to 2 MB")
+    val bytes = receiveBytes(MAX_AVATAR_BYTES)
+    if (bytes == null || bytes.isEmpty()) badRequest("avatar must be 1 byte to 2 MB")
     return Avatar(bytes, type.toString())
 }
 

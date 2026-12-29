@@ -40,6 +40,7 @@ import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertFalse
 import kotlin.test.assertTrue
+import kotlin.time.Duration.Companion.minutes
 import kotlin.time.Duration.Companion.seconds
 
 /** The backend is reachable from the internet: who may do what, route by route. */
@@ -340,5 +341,33 @@ class AccessTest {
             send(Frame.Text(large))
             assertEquals(CloseReason.Codes.TOO_BIG, withTimeout(20.seconds) { closeReason.await() }?.knownReason)
         }
+    }
+
+    @Test
+    fun `pictures are only read up to their limit`() = backend {
+        val admin = admin().token
+        val limit = 2 * 1024 * 1024
+        assertEquals(HttpStatusCode.NoContent, send("PUT /api/me/avatar", admin, ByteArray(limit), ContentType.Image.PNG).status)
+        assertEquals(HttpStatusCode.BadRequest, send("PUT /api/me/avatar", admin, ByteArray(limit + 1), ContentType.Image.PNG).status)
+        assertEquals(HttpStatusCode.BadRequest, send("PUT /api/me/avatar", admin, ByteArray(0), ContentType.Image.PNG).status)
+    }
+
+    @Test
+    fun `wrong admin codes are limited`() = backend {
+        val invite = invite(admin())
+        repeat(10) { assertEquals(HttpStatusCode.Forbidden, register("Mallory", adminCode = "guess$it").status) }
+        assertEquals(HttpStatusCode.TooManyRequests, register("Alice", adminCode = TestBackend.ADMIN_CODE).status)
+        assertEquals(HttpStatusCode.OK, register("Bob", code = invite).status, "invites still work")
+        pass(15.minutes)
+        assertEquals(HttpStatusCode.OK, register("Alice", adminCode = TestBackend.ADMIN_CODE).status)
+    }
+
+    @Test
+    fun `open pairings are limited`() = backend {
+        suspend fun start() = send("POST /api/pairing/start", body = """{"kind":"frame","name":"Oma"}""").status
+        repeat(100) { assertEquals(HttpStatusCode.OK, start()) }
+        assertEquals(HttpStatusCode.TooManyRequests, start())
+        pass(10.minutes)
+        assertEquals(HttpStatusCode.OK, start())
     }
 }

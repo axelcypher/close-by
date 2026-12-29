@@ -47,9 +47,11 @@ SHA-256. Revoking a device deletes its access immediately.
 | Extra device of a person (PC) | PC: `POST /api/pairing/start` -> shows QR | the person's phone scans: `POST /api/pairing/claim` |
 
 The device that started a pairing polls `GET /api/pairing/{id}` with its poll
-secret until it receives its token. The answer stays available until the device
-uses the token for the first time (or the code expires), so a lost answer does
-not leave a device behind that nobody holds.
+secret until it receives its token. Ten wrong admin codes within 15 minutes or 100
+open pairings (they last 10 minutes) make the backend answer 429. The answer with
+the token stays available until the device uses the token for the first time (or
+the code expires), so a lost answer does not leave a device behind that nobody
+holds.
 
 The last admin with a device can neither sign out nor lose that device
 (`400 last admin`).

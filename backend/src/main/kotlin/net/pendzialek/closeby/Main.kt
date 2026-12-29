@@ -44,6 +44,8 @@ class Services(
     val photos: PhotoService,
     val releases: Releases,
 ) {
+    val adminCodeAttempts = AttemptLimit(max = 10, windowMs = 15 * 60 * 1000L, now = store::now)
+
     companion object {
         fun create(
             config: Config,
