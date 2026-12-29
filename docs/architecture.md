@@ -47,7 +47,8 @@ SHA-256. Revoking a device deletes its access immediately.
 | Extra device of a person (PC) | PC: `POST /api/pairing/start` -> shows QR | the person's phone scans: `POST /api/pairing/claim` |
 
 The device that started a pairing polls `GET /api/pairing/{id}` with its poll
-secret until it receives its token.
+secret until it receives its token. Ten wrong admin codes within 15 minutes or 100
+open pairings (they last 10 minutes) make the backend answer 429.
 
 ## Calls
 
