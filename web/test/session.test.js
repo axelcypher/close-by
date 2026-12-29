@@ -474,3 +474,26 @@ test("a refused accept does not end the call another window of this device has",
   assert.equal(phase(), "ended");
   assert.deepEqual(requests, ["POST /api/calls/c1/accept"]);
 });
+
+for (const late of ["error", "answer"]) {
+  test(`a late ${late} of a cancelled call leaves the next call alone`, async () => {
+    await online();
+    const replies = [];
+    answers["POST /api/calls"] = () => new Promise((done) => replies.push(done));
+    const first = app.startCall("f1", "Omas Rahmen");
+    await settle();
+    await app.hangUp();
+    await pass(4);
+    const second = app.startCall("f2", "Küche");
+    await settle();
+    replies[0](late === "error" ? refused(409, "busy")() : join("c1"));
+    await first;
+    assert.deepEqual([phase(), app.call.state.peer], ["outgoing", "Küche"]);
+    assert.equal(FakeRoom.all.length, 0);
+    replies[1](join("c2"));
+    await second;
+    assert.deepEqual([phase(), app.call.state.callId], ["outgoing", "c2"]);
+    assert.equal(requests.includes("POST /api/calls/c1/end"), late === "answer");
+    assert.equal(requests.includes("POST /api/calls/c2/end"), false);
+  });
+}

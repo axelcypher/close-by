@@ -32,6 +32,8 @@ let retryMs = 1000;
 let endedTimer: ReturnType<typeof setTimeout> | undefined;
 let peerTimer: ReturnType<typeof setTimeout> | undefined;
 let ringTimer: ReturnType<typeof setTimeout> | undefined;
+/** Counts the calls started here: until the server answers, a call has no id to tell it from the next one. */
+let attempts = 0;
 
 // ---- session ----
 
@@ -159,11 +161,13 @@ function notifyIncoming(name: string) {
 // ---- calls ----
 
 export async function startCall(frameId: string, frameName: string) {
+  const attempt = ++attempts;
+  const waiting = () => attempt === attempts && call.state.phase === "outgoing";
   call.state = { phase: "outgoing", peer: frameName };
   let callId: string | undefined;
   try {
     const join = await api.startCall(frameId);
-    if (call.state.phase !== "outgoing") {
+    if (!waiting()) {
       // hung up while the request was running
       await api.endCall(join.callId).catch(() => {});
       return;
@@ -172,7 +176,7 @@ export async function startCall(frameId: string, frameName: string) {
     call.state = { phase: "outgoing", callId, peer: frameName };
     await joinRoom(join.livekitUrl, join.token);
   } catch (e) {
-    if (callId && !isCurrent(callId)) return; // over already, perhaps the next call is running
+    if (callId ? !isCurrent(callId) : !waiting()) return; // over already, perhaps the next call is running
     const busy = e instanceof Error && /busy|unreachable/.test(e.message);
     finish(frameName, busy ? "ist gerade nicht erreichbar" : "Anruf fehlgeschlagen");
     // or the frame rings on, and whoever answers sits there alone
