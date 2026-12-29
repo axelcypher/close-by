@@ -179,6 +179,14 @@ test("a revoked device forgets its token and stays away", async () => {
   assert.equal(FakeSocket.all.length, 1);
 });
 
+test("the last admin stays signed in and hears why", async () => {
+  await online();
+  answers["DELETE /api/me"] = refused(400, "last admin");
+  await assert.rejects(app.signOut(), /last admin/);
+  assert.equal(storage.get("closeby.token"), "secret");
+  assert.equal(app.session.connected, true);
+});
+
 test("a lost connection is not a sign-out: it comes back, with pauses of up to 15 seconds", async () => {
   await online();
   for (const pause of [1, 2, 4, 8, 15, 15]) {

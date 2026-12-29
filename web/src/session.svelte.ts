@@ -41,7 +41,10 @@ export async function loadMe() {
 
 /** Signs this device out on the server too, so the token is gone for good. */
 export async function signOut() {
-  await api.signOut().catch(() => {});
+  await api.signOut().catch((e: Error) => {
+    // the server keeps the last admin; offline, signing out here is better than nothing
+    if (e.message === "last admin") throw e;
+  });
   logout();
 }
 
