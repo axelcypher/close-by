@@ -2,6 +2,8 @@
 // with Windows and keeps running when the window is closed, so calls still ring.
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
+use std::time::Duration;
+
 use tauri::menu::{CheckMenuItem, Menu, MenuItem};
 use tauri::tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent};
 use tauri::{AppHandle, Manager, WindowEvent};
@@ -16,6 +18,24 @@ fn show(app: &AppHandle) {
         let _ = window.unminimize();
         let _ = window.set_focus();
     }
+}
+
+/// The page only loads once by itself. After an autostart without network, or while the server
+/// is down, the window (hidden in the tray) would show an error page for good and never ring.
+/// CloseBy's page is known by its root element; the browser's and a proxy's error page lack it.
+const RELOAD_FAILED_PAGE: &str = r#"
+    if (document.readyState === "complete" && !document.getElementById("app")) {
+        location.replace("https://closeby.pendzialek.net");
+    }
+"#;
+
+fn keep_page_loaded(app: AppHandle) {
+    std::thread::spawn(move || loop {
+        std::thread::sleep(Duration::from_secs(30));
+        if let Some(window) = app.get_webview_window("main") {
+            let _ = window.eval(RELOAD_FAILED_PAGE);
+        }
+    });
 }
 
 fn main() {
@@ -71,6 +91,8 @@ fn main() {
                     }
                 })
                 .build(app)?;
+
+            keep_page_loaded(app.handle().clone());
 
             if !std::env::args().any(|arg| arg == HIDDEN_ARG) {
                 show(app.handle());
