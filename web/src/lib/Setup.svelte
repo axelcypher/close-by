@@ -112,7 +112,7 @@
     {:else if mode === "link"}
       <h2>Mit dem Handy verknüpfen</h2>
       {#if pairing}
-        <p>Öffne CloseBy auf deinem Handy, tippe auf <em>Gerät hinzufügen</em> und scanne den Code.</p>
+        <p>Öffne CloseBy auf deinem Handy, geh zu <em>Geräte</em>, tippe auf <em>QR-Code scannen</em> und scanne den Code.</p>
         <div class="qr">
           <Qr value={`closeby://pair?server=${encodeURIComponent(location.origin)}&code=${pairing.code}`} />
           <span class="code">{formatCode(pairing.code)}</span>

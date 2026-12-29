@@ -62,6 +62,8 @@ class ContactController(private val app: CloseByApp) : CallController {
             app.realtime.connected.collect { connected ->
                 _state.update { it.copy(connected = connected) }
                 if (connected) refresh()
+                // without it the phone does not ring in the background
+                if (connected && !pushTokenSent) registerPushToken()
             }
         }
         scope.launch { refresh() }
@@ -124,8 +126,16 @@ class ContactController(private val app: CloseByApp) : CallController {
 
     // ---- push ----
 
+    /** The server has our current token; as long as it does not, every new connection tries again. */
+    private var pushTokenSent = false
+
     fun onPushToken(token: String) {
-        scope.launch { runCatching { api.setPushToken(token) } }
+        scope.launch { sendPushToken(token) }
+    }
+
+    private suspend fun sendPushToken(token: String) {
+        pushTokenSent = false
+        runCatching { api.setPushToken(token) }.onSuccess { pushTokenSent = true }
     }
 
     private suspend fun registerPushToken() {
@@ -137,7 +147,7 @@ class ContactController(private val app: CloseByApp) : CallController {
                     continuation.resume(null)
                 }
         } ?: return
-        runCatching { api.setPushToken(token) }
+        sendPushToken(token)
     }
 
     /** FCM data messages carry the event fields as strings. */

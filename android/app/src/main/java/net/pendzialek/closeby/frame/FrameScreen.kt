@@ -233,7 +233,8 @@ private fun Slideshow(photos: List<SlideshowPhoto>, intervalSeconds: Int, images
             images.photo(photo.id)?.let { current = it.asImageBitmap() }
             // warm the cache for the next one while this one is shown
             images.photo(photos[(index + 1) % photos.size].id)
-            delay(intervalSeconds * 1000L)
+            // whatever the settings say: without a pause the frame would only be loading
+            delay(intervalSeconds.coerceAtLeast(5) * 1000L)
             index++
         }
     }

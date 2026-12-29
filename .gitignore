@@ -1,4 +1,4 @@
-# Firebase client config, injected in CI from GOOGLE_SERVICES_JSON_B64
+# Firebase client config, injected in CI from the secret GOOGLE_SERVICES_JSON_BASE64
 google-services.json
 
 # signing keys never belong in the repo

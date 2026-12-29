@@ -49,7 +49,7 @@
 <section class="stack">
   <form class="card stack" onsubmit={claim}>
     <h2>Rahmen hinzufügen</h2>
-    <p class="muted">Starte CloseBy auf dem Tablet und wähle „Als Rahmen einrichten“. Gib dann den angezeigten Code ein.</p>
+    <p class="muted">Starte CloseBy auf dem Tablet und wähle „Dieses Gerät als Rahmen einrichten“. Gib dann den angezeigten Code ein.</p>
     <div class="row">
       <input type="text" bind:value={code} placeholder="ABCD-EFGH" required autocomplete="off" style="max-width: 14rem" />
       <button class="primary" disabled={claiming}>Übernehmen</button>

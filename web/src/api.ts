@@ -10,7 +10,6 @@ export interface InviteResponse { code: string; url: string; expiresAt: number }
 export interface DeviceStatus {
   battery?: number;
   charging?: boolean;
-  wifiRssi?: number;
   deviceOwner?: boolean;
   kiosk?: boolean;
 }

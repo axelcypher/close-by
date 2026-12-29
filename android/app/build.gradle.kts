@@ -2,7 +2,7 @@ plugins {
     alias(libs.plugins.android.application)
     alias(libs.plugins.kotlin.serialization)
     alias(libs.plugins.kotlin.compose)
-    // needs app/google-services.json: CI writes it from GOOGLE_SERVICES_JSON_B64, locally copy it there
+    // needs app/google-services.json: CI writes it from the secret GOOGLE_SERVICES_JSON_BASE64, locally copy it there
     alias(libs.plugins.google.services)
 }
 

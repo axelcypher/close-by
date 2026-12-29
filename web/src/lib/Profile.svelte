@@ -20,6 +20,15 @@
     await run(async () => api.uploadAvatar(await squareJpeg(file, 512)), "Bild gespeichert.");
   }
 
+  async function leave() {
+    error = "";
+    try {
+      await signOut();
+    } catch {
+      error = "Du bist der einzige Admin. Mach zuerst jemand anderen zum Admin.";
+    }
+  }
+
   async function run(action: () => Promise<void>, success: string) {
     error = "";
     message = "";
@@ -67,7 +76,7 @@
   <div class="card stack">
     <h2>Dieses Gerät</h2>
     <p class="muted">{session.me?.device.name}</p>
-    <div class="row"><button class="danger" onclick={signOut}>Abmelden</button></div>
+    <div class="row"><button class="danger" onclick={leave}>Abmelden</button></div>
   </div>
 </section>
 

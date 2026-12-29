@@ -75,8 +75,10 @@ import net.pendzialek.closeby.api.RegisterRequest
 import net.pendzialek.closeby.api.Slideshow
 import net.pendzialek.closeby.api.StartCallRequest
 import net.pendzialek.closeby.api.StatusReport
+import net.pendzialek.closeby.api.TAKEN_AT_HEADER
 import net.pendzialek.closeby.api.UpdateMeRequest
 import java.io.File
+import java.time.Instant
 import java.io.IOException
 import kotlin.time.Duration.Companion.seconds
 
@@ -96,6 +98,8 @@ data class DevicePrincipal(val device: Device)
 
 suspend fun Services.authenticate(token: String): DevicePrincipal? {
     val device = store.deviceByTokenHash(Secrets.sha256(token)) ?: return null
+    // first sign of life: a paired device got its token
+    if (device.lastSeen == null) store.deletePairingOf(device.id)
     if (device.lastSeen == null || store.now() - device.lastSeen > LAST_SEEN_THROTTLE_MS) store.touch(device.id)
     return DevicePrincipal(device)
 }
@@ -187,8 +191,7 @@ private fun Route.publicRoutes(services: Services) {
         if (token == null) {
             call.respond(PairingStatus(PairingState.PENDING))
         } else {
-            // hand the token out exactly once
-            store.deletePairing(pairing.id)
+            // until the device uses the token: this answer may get lost, and then it asks again
             call.respond(PairingStatus(PairingState.DONE, token, pairing.deviceId, pairing.personId))
         }
     }
@@ -286,6 +289,7 @@ private fun Route.deviceRoutes(services: Services) {
     delete("/api/me") {
         // signing out revokes this device's token
         val device = call.device()
+        store.requireAdminWithout(device)
         store.deleteDevice(device.id)
         services.calls.revoke(listOf(device))
         call.respond(HttpStatusCode.NoContent)
@@ -345,7 +349,7 @@ private fun Route.deviceRoutes(services: Services) {
         val bytes = call.receiveBytes(MAX_PHOTO_BYTES)
         if (bytes == null || bytes.isEmpty()) badRequest("photo must be 1 byte to 30 MB")
         val extension = type.contentSubtype.substringAfter('+').ifBlank { "jpg" }
-        services.photos.add(albumId, bytes, type.toString(), "closeby-${store.now()}.$extension")
+        services.photos.add(albumId, bytes, type.toString(), "closeby-${store.now()}.$extension", call.takenAt(store.now()))
         services.hub.send(frame.deviceId, Event(EventTypes.CONFIG_CHANGED))
         call.respond(HttpStatusCode.NoContent)
     }
@@ -432,6 +436,8 @@ private fun Route.adminRoutes(services: Services) {
         val update = call.receive<FrameUpdate>()
         store.updateFrame(frame.deviceId, update.name.cleanName(), update.albumId?.takeIf { it.isNotBlank() }, update.settings)
         services.notifyFrame(frame.deviceId)
+        // its name is in the lists of the phones and PCs
+        services.notifyPersons(store.frameContacts(frame.deviceId).map { it.person.id })
         call.respond(HttpStatusCode.NoContent)
     }
 
@@ -442,8 +448,12 @@ private fun Route.adminRoutes(services: Services) {
         val known = store.persons().map { it.id }.toSet()
         if (contacts.any { it.personId !in known }) badRequest("unknown person")
         if (contacts.map { it.personId }.toSet().size != contacts.size) badRequest("duplicate person")
+        val before = store.frameContacts(frame.deviceId).map { it.person.id }.toSet()
         store.setFrameContacts(frame.deviceId, contacts)
         services.notifyFrame(frame.deviceId)
+        // who got the frame or lost it
+        val after = contacts.map { it.personId }.toSet()
+        services.notifyPersons((before - after) + (after - before))
         call.respond(HttpStatusCode.NoContent)
     }
 
@@ -453,9 +463,7 @@ private fun Route.adminRoutes(services: Services) {
         val frame = store.frame(call.parameters["id"]!!) ?: notFound()
         store.setFrameAvatar(frame.deviceId, call.receiveAvatar())
         // the phones and PCs that list this frame reload it
-        store.frameContacts(frame.deviceId)
-            .flatMap { store.devicesOfPerson(it.person.id) }
-            .forEach { services.hub.send(it.id, Event(EventTypes.CONFIG_CHANGED)) }
+        services.notifyPersons(store.frameContacts(frame.deviceId).map { it.person.id })
         call.respond(HttpStatusCode.NoContent)
     }
 
@@ -482,16 +490,18 @@ private fun Route.adminRoutes(services: Services) {
         call.requireAdmin(services)
         val person = store.person(call.parameters["id"]!!) ?: notFound()
         val update = call.receive<PersonUpdate>()
-        if (person.isAdmin && !update.isAdmin && store.adminCount() <= 1) badRequest("last admin")
+        if (person.isAdmin && !update.isAdmin && !store.hasOtherAdmin(person.id)) badRequest("last admin")
         store.updatePersonAdmin(person.id, update.displayName?.cleanName()?.takeIf { it.isNotEmpty() }, update.isAdmin)
         services.notifyFramesOf(person.id)
+        // the administration appears or disappears on the person's own devices
+        services.notifyPersons(listOf(person.id))
         call.respond(HttpStatusCode.NoContent)
     }
 
     delete("/persons/{id}") {
         call.requireAdmin(services)
         val person = store.person(call.parameters["id"]!!) ?: notFound()
-        if (person.isAdmin && store.adminCount() <= 1) badRequest("last admin")
+        if (person.isAdmin && !store.hasOtherAdmin(person.id)) badRequest("last admin")
         val frames = store.framesOfPerson(person.id)
         val devices = store.devicesOfPerson(person.id)
         store.deletePerson(person.id)
@@ -512,6 +522,7 @@ private fun Route.adminRoutes(services: Services) {
     delete("/devices/{id}") {
         call.requireAdmin(services)
         val device = store.device(call.parameters["id"]!!) ?: notFound()
+        store.requireAdminWithout(device)
         store.deleteDevice(device.id)
         services.calls.revoke(listOf(device))
         call.respond(HttpStatusCode.NoContent)
@@ -565,6 +576,19 @@ private suspend fun ApplicationCall.requireAdmin(services: Services): Person {
     return services.store.person(personId)?.takeIf { it.isAdmin } ?: forbidden()
 }
 
+/** Refuses to take the last device from the last admin; only the admin code would help then. */
+private suspend fun Store.requireAdminWithout(device: Device) {
+    val person = device.personId?.let { person(it) } ?: return
+    if (person.isAdmin && devicesOfPerson(person.id).size == 1 && !hasOtherAdmin(person.id)) badRequest("last admin")
+}
+
+/** When a shared photo was taken. Older apps don't tell, and a camera's clock may be wrong: then it is from [now]. */
+private fun ApplicationCall.takenAt(now: Long): Instant {
+    val upload = Instant.ofEpochMilli(now)
+    val taken = request.headers[TAKEN_AT_HEADER]?.let { runCatching { Instant.parse(it) }.getOrNull() }
+    return taken?.takeIf { it > Instant.EPOCH && it <= upload } ?: upload
+}
+
 /** The body, or null if it is larger than [max]: reads no more than that, whatever is announced. */
 private suspend fun ApplicationCall.receiveBytes(max: Long): ByteArray? =
     receiveChannel().readRemaining(max + 1).readByteArray().takeIf { it.size <= max }
@@ -615,6 +639,11 @@ private suspend fun Services.notifyFrame(frameId: String) {
 
 private suspend fun Services.notifyFramesOf(personId: String) {
     store.framesOfPerson(personId).forEach { notifyFrame(it.deviceId) }
+}
+
+/** The phones and PCs of these persons load their frames and rights again. */
+private suspend fun Services.notifyPersons(personIds: Collection<String>) {
+    personIds.flatMap { store.devicesOfPerson(it) }.forEach { hub.send(it.id, Event(EventTypes.CONFIG_CHANGED)) }
 }
 
 private suspend fun Services.notifyAllFrames() {

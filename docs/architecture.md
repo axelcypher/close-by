@@ -48,7 +48,13 @@ SHA-256. Revoking a device deletes its access immediately.
 
 The device that started a pairing polls `GET /api/pairing/{id}` with its poll
 secret until it receives its token. Ten wrong admin codes within 15 minutes or 100
-open pairings (they last 10 minutes) make the backend answer 429.
+open pairings (they last 10 minutes) make the backend answer 429. The answer with
+the token stays available until the device uses the token for the first time (or
+the code expires), so a lost answer does not leave a device behind that nobody
+holds.
+
+The last admin with a device can neither sign out nor lose that device
+(`400 last admin`).
 
 ## Calls
 
@@ -81,7 +87,8 @@ After `ready` the backend repeats what the device may have missed: the end of
 its last calls and a call that rings right now. Messages to the backend are
 limited to 64 KB, like the requests that need no sign-in. Server events:
 `call.incoming`, `call.accepted`, `call.declined`, `call.ended`, `call.taken`,
-`config.changed`.
+`config.changed` (a frame's settings or contacts, or the frames and rights of a
+person changed: load them again).
 
 Further events: `presence.changed` (a device came online or went offline,
 broadcast to every connected device) and `frame.command` (admin command for a
@@ -110,7 +117,12 @@ but asks for permissions and update confirmations.
 
 The backend reads the frame's Immich album with its own API key, caches the
 asset list for a few minutes and the preview images on disk. Frames only ever
-talk to the backend: `GET /api/frame/slideshow`, `GET /api/photos/{assetId}`.
+talk to the backend: `GET /api/frame/slideshow`, `GET /api/photos/{assetId}`. Once a day the backend
+deletes the previews of photos that are in no frame's album any more.
+
+Phones shrink a photo before they share it (`POST /api/frames/{id}/photos`),
+which drops its EXIF data. The header `X-Taken-At` carries the date it was
+taken; without it the photo counts as taken when it was uploaded.
 
 ## App updates
 

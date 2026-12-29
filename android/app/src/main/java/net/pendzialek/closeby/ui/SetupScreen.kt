@@ -232,7 +232,7 @@ fun SetupScreen(viewModel: PairingViewModel = viewModel()) {
                         letterSpacing = 6.sp,
                     )
                     Text(
-                        "Am PC: CloseBy öffnen → Rahmen → Code eingeben.\nAm Handy: Gerät hinzufügen → Code scannen.",
+                        "Am PC: CloseBy öffnen → Rahmen → Code eingeben.\nAm Handy: CloseBy öffnen → Verwaltung → QR-Code scannen.",
                         color = Muted,
                         textAlign = TextAlign.Center,
                     )

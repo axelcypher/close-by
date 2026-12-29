@@ -220,7 +220,17 @@ fun ContactScreen(controller: ContactController) {
                 item {
                     TextButton(onClick = {
                         scope.launch {
-                            runCatching { app.api.signOutDevice() }
+                            try {
+                                app.api.signOutDevice()
+                            } catch (e: ApiException) {
+                                // nobody could administer the frames any more
+                                if (e.message == "last admin") {
+                                    say("Du bist der einzige Admin. Mach zuerst jemand anderen zum Admin.")
+                                    return@launch
+                                }
+                            } catch (_: Exception) {
+                                // offline: sign out here at least
+                            }
                             app.signOut()
                         }
                     }) { Text("Abmelden", color = Color(0xFFB4432F)) }
@@ -275,7 +285,7 @@ suspend fun sharePhotos(context: Context, frame: FrameRef, uris: List<Uri>): Str
     var sent = 0
     for (uri in uris) {
         try {
-            app.api.sharePhoto(frame.id, Jpeg.scaled(context, uri))
+            app.api.sharePhoto(frame.id, Jpeg.scaled(context, uri), Jpeg.takenAt(context, uri))
             sent++
         } catch (e: ApiException) {
             if (e.status == 409) return "Für ${frame.name} ist noch kein Album eingerichtet"

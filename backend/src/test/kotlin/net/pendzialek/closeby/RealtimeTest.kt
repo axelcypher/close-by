@@ -17,6 +17,7 @@ import net.pendzialek.closeby.api.FrameCommandRequest
 import net.pendzialek.closeby.api.FrameCommands
 import net.pendzialek.closeby.api.FrameContactEntry
 import net.pendzialek.closeby.api.FrameRef
+import net.pendzialek.closeby.api.PersonUpdate
 import net.pendzialek.closeby.api.StartCallRequest
 import kotlin.test.Test
 import kotlin.test.assertEquals
@@ -27,6 +28,28 @@ import kotlin.time.Duration.Companion.seconds
 /** The websocket: who gets in, who is thrown out, who hears what. */
 class RealtimeTest {
     private val revoked = CloseReason(CloseReason.Codes.VIOLATED_POLICY, "revoked")
+
+    @Test
+    fun `phones and PCs hear about their frames and rights`() = backend {
+        val alice = admin()
+        val bob = contact(alice, "Bob")
+        val frame = pair(alice)
+        connected(bob.token) {
+            suspend fun hears(what: String, action: suspend () -> HttpResponse) {
+                assertEquals(HttpStatusCode.NoContent, action().status, what)
+                services.hub.send(bob.deviceId, Event("marker"))
+                assertEquals(1, before("marker").first.count { it.type == EventTypes.CONFIG_CHANGED }, what)
+            }
+            hears("gets the frame") { setContacts(alice, frame, FrameContactEntry(alice.personId!!), FrameContactEntry(bob.personId!!)) }
+            hears("its name or album") { setAlbum(alice, frame, "holidays") }
+            hears("loses the frame") { setContacts(alice, frame, FrameContactEntry(alice.personId!!)) }
+            hears("becomes admin") { send("PUT /api/admin/persons/${bob.personId}", alice.token, json(PersonUpdate(isAdmin = true))) }
+            // nothing changed for Bob
+            setAlbum(alice, frame, "private")
+            services.hub.send(bob.deviceId, Event("marker"))
+            assertTrue(before("marker").first.none { it.type == EventTypes.CONFIG_CHANGED })
+        }
+    }
 
     @Test
     fun `only a valid token in the first message opens the channel`() = backend {

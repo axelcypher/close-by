@@ -22,12 +22,18 @@ import io.ktor.server.response.respond
 import io.ktor.server.websocket.WebSockets
 import io.ktor.server.websocket.pingPeriod
 import io.ktor.server.websocket.timeout
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
 import kotlinx.serialization.json.Json
 import net.pendzialek.closeby.api.ApiError
+import org.slf4j.LoggerFactory
 import org.slf4j.event.Level
+import kotlin.time.Duration.Companion.days
+import kotlin.time.Duration.Companion.minutes
 import kotlin.time.Duration.Companion.seconds
 
 class Services(
@@ -91,7 +97,25 @@ val apiJson = Json {
 fun main() {
     val config = Config.fromEnv()
     val services = Services.create(config)
+    CoroutineScope(Dispatchers.Default).launch { services.cleanUpPreviewsDaily() }
     embeddedServer(Netty, port = config.port) { closeby(services) }.start(wait = true)
+}
+
+/** Photos that were taken out of the albums must not stay on the disk for good. */
+private suspend fun Services.cleanUpPreviewsDaily() {
+    val log = LoggerFactory.getLogger(PhotoService::class.java)
+    delay(10.minutes) // the frames come first after a start
+    while (true) {
+        try {
+            val deleted = photos.cleanUp(store.frames().mapNotNull { it.albumId }.toSet())
+            if (deleted > 0) log.info("deleted {} previews of photos that are in no frame's album", deleted)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            log.warn("previews not cleaned up: {}", e.message)
+        }
+        delay(1.days)
+    }
 }
 
 fun Application.closeby(services: Services) {

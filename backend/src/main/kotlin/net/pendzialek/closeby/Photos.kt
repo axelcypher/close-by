@@ -31,6 +31,7 @@ import kotlinx.serialization.json.add
 import net.pendzialek.closeby.api.ImmichAlbum
 import net.pendzialek.closeby.api.SlideshowPhoto
 import java.io.File
+import java.time.Instant
 
 interface PhotoSource {
     suspend fun albums(): List<ImmichAlbum>
@@ -38,7 +39,7 @@ interface PhotoSource {
     suspend fun preview(assetId: String): ByteArray
 
     /** Uploads an image and adds it to the album; needs `asset.upload` and `albumAsset.create`. */
-    suspend fun addToAlbum(albumId: String, image: ByteArray, contentType: String, fileName: String)
+    suspend fun addToAlbum(albumId: String, image: ByteArray, contentType: String, fileName: String, takenAt: Instant)
 }
 
 class PhotoSourceException(message: String) : Exception(message)
@@ -47,7 +48,7 @@ object NoPhotoSource : PhotoSource {
     override suspend fun albums() = throw PhotoSourceException("Immich is not configured")
     override suspend fun albumPhotos(albumId: String) = throw PhotoSourceException("Immich is not configured")
     override suspend fun preview(assetId: String) = throw PhotoSourceException("Immich is not configured")
-    override suspend fun addToAlbum(albumId: String, image: ByteArray, contentType: String, fileName: String) =
+    override suspend fun addToAlbum(albumId: String, image: ByteArray, contentType: String, fileName: String, takenAt: Instant) =
         throw PhotoSourceException("Immich is not configured")
 }
 
@@ -147,8 +148,7 @@ class ImmichPhotoSource(
     @Serializable
     private data class UploadResult(val id: String)
 
-    override suspend fun addToAlbum(albumId: String, image: ByteArray, contentType: String, fileName: String) = guarded {
-        val now = java.time.Instant.now().toString()
+    override suspend fun addToAlbum(albumId: String, image: ByteArray, contentType: String, fileName: String, takenAt: Instant) = guarded {
         val uploaded = decode<UploadResult>(
             http.submitFormWithBinaryData(
                 url = "$baseUrl/api/assets",
@@ -156,8 +156,8 @@ class ImmichPhotoSource(
                     // Immich dedups per device by this id; content hash keeps re-shares idempotent
                     append("deviceAssetId", "closeby-${Secrets.sha256(image).take(32)}")
                     append("deviceId", "closeby")
-                    append("fileCreatedAt", now)
-                    append("fileModifiedAt", now)
+                    append("fileCreatedAt", takenAt.toString())
+                    append("fileModifiedAt", takenAt.toString())
                     append(
                         "assetData", image,
                         Headers.build {
@@ -208,8 +208,8 @@ class PhotoService(
     }
 
     /** Adds a shared photo to the album and shows it on the next slideshow load. */
-    suspend fun add(albumId: String, image: ByteArray, contentType: String, fileName: String) {
-        source.addToAlbum(albumId, image, contentType, fileName)
+    suspend fun add(albumId: String, image: ByteArray, contentType: String, fileName: String, takenAt: Instant) {
+        source.addToAlbum(albumId, image, contentType, fileName, takenAt)
         mutex.withLock { albums.remove(albumId) }
     }
 
@@ -230,6 +230,17 @@ class PhotoService(
             }
         }
         return bytes
+    }
+
+    /**
+     * Deletes the previews of photos that are in none of these albums any more.
+     * Fails without deleting anything when Immich can't name the photos of every album.
+     */
+    suspend fun cleanUp(albumIds: Set<String>): Int {
+        val shown = albumIds.flatMap { slideshow(it) }.map { "${it.id}.jpg" }.toSet()
+        return withContext(Dispatchers.IO) {
+            previews.listFiles { file -> file.extension == "jpg" && file.name !in shown }.orEmpty().count { it.delete() }
+        }
     }
 
     private companion object {

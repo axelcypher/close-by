@@ -91,6 +91,7 @@ class FakeAlbums(vararg albums: Pair<String, List<String>>) : PhotoSource {
     val albums = ConcurrentHashMap(mapOf(*albums))
     val added = CopyOnWriteArrayList<Pair<String, Int>>()
     val previews = CopyOnWriteArrayList<String>()
+    val taken = CopyOnWriteArrayList<Instant>()
 
     @Volatile
     var down = false
@@ -106,8 +107,9 @@ class FakeAlbums(vararg albums: Pair<String, List<String>>) : PhotoSource {
         "preview of $assetId".toByteArray()
     }
 
-    override suspend fun addToAlbum(albumId: String, image: ByteArray, contentType: String, fileName: String) = answer {
+    override suspend fun addToAlbum(albumId: String, image: ByteArray, contentType: String, fileName: String, takenAt: Instant) = answer {
         added += albumId to image.size
+        taken += takenAt
     }
 }
 
