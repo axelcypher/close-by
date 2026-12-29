@@ -35,6 +35,7 @@ import net.pendzialek.closeby.api.StartCallRequest
 import net.pendzialek.closeby.api.StatusReport
 import net.pendzialek.closeby.api.UpdateMeRequest
 import java.nio.file.Files
+import java.time.Instant
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertFalse
@@ -240,6 +241,38 @@ class AccessTest {
         assertEquals(HttpStatusCode.NotFound, send("POST /api/calls", bob.token, json(StartCallRequest(frameId = hidden.deviceId))).status)
         assertEquals(HttpStatusCode.NotFound, send("POST /api/frames/${hidden.deviceId}/photos", bob.token, byteArrayOf(1), ContentType.Image.JPEG).status)
         assertTrue(immich.added.isEmpty())
+    }
+
+    @Test
+    fun `the last admin with a device keeps it`() = backend {
+        val alice = admin()
+        val bob = admin("Bob")
+        // both are admins, so one of them may go
+        assertEquals(HttpStatusCode.NoContent, send("DELETE /api/me", bob.token).status)
+        // Bob is still listed as admin but has nothing left to administer with
+        val refused = send("DELETE /api/me", alice.token)
+        assertEquals(HttpStatusCode.BadRequest, refused.status)
+        assertTrue("last admin" in refused.bodyAsText())
+        assertEquals(HttpStatusCode.BadRequest, send("DELETE /api/admin/devices/${alice.deviceId}", alice.token).status)
+        assertEquals(HttpStatusCode.BadRequest, send("PUT /api/admin/persons/${alice.personId}", alice.token, json(PersonUpdate(isAdmin = false))).status)
+        // Bob without a device can go, and so can one of two devices
+        assertEquals(HttpStatusCode.NoContent, send("DELETE /api/admin/persons/${bob.personId}", alice.token).status)
+        val pc = pair(alice, DeviceKind.DESKTOP, "PC")
+        assertEquals(HttpStatusCode.NoContent, send("DELETE /api/me", alice.token).status)
+        assertEquals(HttpStatusCode.OK, send("GET /api/admin/persons", pc.token).status)
+    }
+
+    @Test
+    fun `a shared photo keeps the date it was taken, if that can be`() = backend(immich) {
+        val alice = admin()
+        val frame = pair(alice)
+        setAlbum(alice, frame, "holidays")
+        val now = Instant.ofEpochMilli(store.now())
+        for (header in listOf("2019-08-03T10:15:30Z", null, "yesterday", "2099-01-01T00:00:00Z")) {
+            val headers = if (header == null) emptyMap() else mapOf("X-Taken-At" to header)
+            assertEquals(HttpStatusCode.NoContent, send("POST /api/frames/${frame.deviceId}/photos", alice.token, byteArrayOf(1), ContentType.Image.JPEG, headers).status)
+        }
+        assertEquals(listOf(Instant.parse("2019-08-03T10:15:30Z"), now, now, now), immich.taken.toList())
     }
 
     @Test

@@ -87,7 +87,7 @@ class BackendTest {
 
     private class FakePhotos : PhotoSource {
         val added = mutableListOf<Pair<String, Int>>()
-        override suspend fun addToAlbum(albumId: String, image: ByteArray, contentType: String, fileName: String) {
+        override suspend fun addToAlbum(albumId: String, image: ByteArray, contentType: String, fileName: String, takenAt: java.time.Instant) {
             added += albumId to image.size
         }
         override suspend fun albums() = listOf(ImmichAlbum("album-1", "Familie", 2))
@@ -166,7 +166,7 @@ class BackendTest {
     }
 
     @Test
-    fun `frame pairing hands the token out once and lists the admin as contact`() = test { client ->
+    fun `frame pairing hands the token out until it is used and lists the admin as contact`() = test { client ->
         val admin = client.admin()
         val start: PairingStartResponse = client.post("/api/pairing/start") {
             contentType(ContentType.Application.Json)
@@ -186,12 +186,15 @@ class BackendTest {
         }
         val done: PairingStatus = client.get("/api/pairing/${start.pairingId}") { header("X-Poll-Secret", start.pollSecret) }.body()
         assertEquals(PairingState.DONE, done.state)
+        // the first answer may have been lost on the way
+        val again: PairingStatus = client.get("/api/pairing/${start.pairingId}") { header("X-Poll-Secret", start.pollSecret) }.body()
+        assertEquals(done, again)
+
+        val config: FrameConfig = client.get("/api/frame/config") { bearerAuth(done.token!!) }.body()
         assertEquals(
             HttpStatusCode.NotFound,
             client.get("/api/pairing/${start.pairingId}") { header("X-Poll-Secret", start.pollSecret) }.status,
         )
-
-        val config: FrameConfig = client.get("/api/frame/config") { bearerAuth(done.token!!) }.body()
         assertEquals("Wohnzimmer Oma", config.name)
         assertEquals(listOf(admin.personId), config.contacts.map { it.personId })
     }

@@ -18,6 +18,7 @@ import org.junit.jupiter.api.AfterEach
 import java.net.InetAddress
 import java.net.ServerSocket
 import java.nio.file.Files
+import java.time.Instant
 import java.util.concurrent.atomic.AtomicInteger
 import kotlin.test.Test
 import kotlin.test.assertEquals
@@ -69,6 +70,27 @@ class PhotosTest {
     }
 
     @Test
+    fun `cleaning up deletes the previews no album shows any more`() = runBlocking<Unit> {
+        immich.albums["holidays"] = listOf(PHOTO, OTHER)
+        val service = service()
+        service.previewText(PHOTO)
+        service.previewText(OTHER)
+        immich.albums["holidays"] = listOf(OTHER)
+        assertEquals(0, service.cleanUp(setOf("holidays"))) // the list is still cached
+        now += 6.minutes.inWholeMilliseconds
+        assertEquals(1, service.cleanUp(setOf("holidays")))
+        assertEquals(listOf("$OTHER.jpg"), previews.list()!!.toList())
+    }
+
+    @Test
+    fun `cleaning up deletes nothing while Immich is down`() = runBlocking<Unit> {
+        service().previewText(PHOTO)
+        immich.down = true
+        assertFailsWith<PhotoSourceException> { service().cleanUp(setOf("holidays")) }
+        assertEquals(listOf("$PHOTO.jpg"), previews.list()!!.toList())
+    }
+
+    @Test
     fun `a photo taken out of the album is gone after five minutes, though it is on the disk`() = runBlocking<Unit> {
         val service = service()
         service.previewText(PHOTO)
@@ -86,7 +108,7 @@ class PhotosTest {
         val service = service()
         service.slideshow("holidays")
         immich.albums["holidays"] = listOf(PHOTO, OTHER)
-        service.add("holidays", byteArrayOf(1), "image/jpeg", "a.jpg")
+        service.add("holidays", byteArrayOf(1), "image/jpeg", "a.jpg", TAKEN)
         assertEquals(listOf(PHOTO, OTHER), service.slideshow("holidays").map { it.id })
     }
 
@@ -185,7 +207,7 @@ class PhotosTest {
             val calls = listOfNotNull<suspend () -> Unit>(
                 { source.albums() },
                 { source.albumPhotos("a") },
-                { source.addToAlbum("a", byteArrayOf(1), "image/jpeg", "a.jpg") },
+                { source.addToAlbum("a", byteArrayOf(1), "image/jpeg", "a.jpg", TAKEN) },
                 // any body is a picture as long as Immich says it is fine
                 preview.takeIf { answer.first != 200 },
             )
@@ -220,9 +242,11 @@ class PhotosTest {
     fun `a shared photo is uploaded and put into the album, the same one twice under the same id`() = runBlocking<Unit> {
         LocalServer { request, _ -> if (request == "POST /api/assets") 201 to """{"id":"$PHOTO","status":"created"}""" else 200 to "[]" }.use { server ->
             val source = source(server)
-            for (image in listOf("one", "one", "two")) source.addToAlbum("a", image.toByteArray(), "image/png", "closeby-1.png")
+            for (image in listOf("one", "one", "two")) source.addToAlbum("a", image.toByteArray(), "image/png", "closeby-1.png", TAKEN)
             val (uploads, additions) = server.requests.partition { it.request == "POST /api/assets" }
             assertTrue(uploads.all { API_KEY == it.headers["x-api-key"] && "filename=\"closeby-1.png\"" in it.body && "image/png" in it.body })
+            // created and modified: Immich sorts by this, the shrunk image itself carries no date
+            assertTrue(uploads.all { it.body.split(TAKEN.toString()).size == 3 })
             val ids = uploads.map { Regex("closeby-[0-9a-f]{32}").find(it.body)!!.value }
             assertEquals(ids[0], ids[1])
             assertTrue(ids[1] != ids[2])
@@ -233,11 +257,12 @@ class PhotosTest {
     @Test
     fun `a photo that is uploaded but not in the album counts as failed`() = runBlocking<Unit> {
         LocalServer { request, _ -> if (request == "POST /api/assets") 201 to """{"id":"$PHOTO"}""" else 403 to "no permission" }.use { server ->
-            assertFailsWith<PhotoSourceException> { source(server).addToAlbum("a", byteArrayOf(1), "image/jpeg", "a.jpg") }
+            assertFailsWith<PhotoSourceException> { source(server).addToAlbum("a", byteArrayOf(1), "image/jpeg", "a.jpg", TAKEN) }
         }
     }
 
     private companion object {
+        val TAKEN: Instant = Instant.parse("2019-08-03T10:15:30Z")
         const val PHOTO = "11111111-1111-1111-1111-111111111111"
         const val OTHER = "22222222-2222-2222-2222-222222222222"
         const val API_KEY = "immich-key"

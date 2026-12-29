@@ -79,7 +79,6 @@ data class InviteResponse(val code: String, val url: String, val expiresAt: Long
 data class DeviceStatus(
     val battery: Int? = null,
     val charging: Boolean? = null,
-    val wifiRssi: Int? = null,
     /** The app is device owner: kiosk, silent updates and permissions without prompts work. */
     val deviceOwner: Boolean? = null,
     /** The frame is locked to CloseBy right now (false during maintenance). */
@@ -154,6 +153,9 @@ data class FrameConfig(
     val settings: FrameSettings,
     val contacts: List<FrameContact>,
 )
+
+/** Header of `POST /api/frames/{id}/photos`: when the photo was taken, an ISO instant. The app shrinks photos, which drops their EXIF data. */
+const val TAKEN_AT_HEADER = "X-Taken-At"
 
 @Serializable
 data class SlideshowPhoto(val id: String, val takenAt: String? = null)

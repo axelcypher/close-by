@@ -73,7 +73,13 @@ class Store(private val db: Db, private val clock: () -> Long = System::currentT
 
     suspend fun deletePerson(id: String) = db.tx { exec("DELETE FROM persons WHERE id = ?", id) }
 
-    suspend fun adminCount(): Int = db.tx { one("SELECT COUNT(*) FROM persons WHERE is_admin = 1") { it.getInt(1) } ?: 0 }
+    /** Is there an admin besides this person who can still act as one, i.e. has a device? */
+    suspend fun hasOtherAdmin(personId: String): Boolean = db.tx {
+        one(
+            "SELECT 1 FROM persons p WHERE p.is_admin = 1 AND p.id <> ? AND EXISTS (SELECT 1 FROM devices d WHERE d.person_id = p.id)",
+            personId,
+        ) { true } ?: false
+    }
 
     suspend fun avatar(personId: String): Avatar? = db.tx {
         one("SELECT avatar, avatar_type FROM persons WHERE id = ? AND avatar IS NOT NULL", personId) {
@@ -202,7 +208,7 @@ class Store(private val db: Db, private val clock: () -> Long = System::currentT
 
     /**
      * Creates the device for a pending pairing. The token is kept on the pairing
-     * row only until the device picks it up.
+     * row only until the device uses it, see [deletePairingOf].
      */
     suspend fun completePairing(pairing: Pairing, personId: String?, token: String, claimantPersonId: String): String? = db.tx {
         val stillOpen = one("SELECT device_id FROM pairings WHERE id = ?", pairing.id) { it.getString(1) == null } ?: false
@@ -219,7 +225,8 @@ class Store(private val db: Db, private val clock: () -> Long = System::currentT
         deviceId
     }
 
-    suspend fun deletePairing(id: String) = db.tx { exec("DELETE FROM pairings WHERE id = ?", id) }
+    /** The device has its token now, nobody else gets it any more. */
+    suspend fun deletePairingOf(deviceId: String) = db.tx { exec("DELETE FROM pairings WHERE device_id = ?", deviceId) }
 
     // ---- frames ----
 
