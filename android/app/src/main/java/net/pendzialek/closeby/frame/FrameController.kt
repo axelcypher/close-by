@@ -90,6 +90,19 @@ class FrameController(private val app: CloseByApp) : CallController {
             }
         }
         scope.launch {
+            // the server failed us while the websocket stayed up: no reconnect will trigger the next attempt
+            var pause = CONFIG_RETRY_MS
+            while (true) {
+                delay(pause)
+                if (configOk || !_state.value.connected) {
+                    pause = CONFIG_RETRY_MS
+                } else {
+                    refresh()
+                    pause = (pause * 2).coerceAtMost(CONFIG_RETRY_MAX_MS)
+                }
+            }
+        }
+        scope.launch {
             while (true) {
                 reportStatus()
                 delay(5 * 60_000)
@@ -154,9 +167,14 @@ class FrameController(private val app: CloseByApp) : CallController {
 
     // ---- loading ----
 
+    /** The last [refresh] got its answer. */
+    private var configOk = false
+
     private suspend fun refresh() {
+        configOk = false
         try {
             val config = api.frameConfig()
+            configOk = true
             app.prefs.forcePublicDns = config.settings.forcePublicDns
             _state.update { it.copy(config = config) }
             loadSlideshow()
@@ -398,5 +416,10 @@ class FrameController(private val app: CloseByApp) : CallController {
         stopRinging()
         callSession.leave()
         scope.cancel()
+    }
+
+    private companion object {
+        const val CONFIG_RETRY_MS = 15_000L
+        const val CONFIG_RETRY_MAX_MS = 10 * 60_000L
     }
 }

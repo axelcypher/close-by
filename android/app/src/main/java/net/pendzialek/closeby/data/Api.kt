@@ -33,6 +33,7 @@ import net.pendzialek.closeby.api.PairingStatus
 import net.pendzialek.closeby.api.Slideshow
 import net.pendzialek.closeby.api.StartCallRequest
 import net.pendzialek.closeby.api.StatusReport
+import net.pendzialek.closeby.api.TAKEN_AT_HEADER
 import okhttp3.Cache
 import okhttp3.Dns
 import okhttp3.HttpUrl.Companion.toHttpUrl
@@ -45,7 +46,9 @@ import okhttp3.dnsoverhttps.DnsOverHttps
 import java.io.File
 import java.io.IOException
 import java.net.InetAddress
+import java.time.Instant
 import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicInteger
 
 class ApiException(val status: Int, message: String) : IOException(message)
 
@@ -76,7 +79,47 @@ class Api(private val prefs: Prefs, cacheDir: File) {
     private val viaPublicDns = base.newBuilder().dns(publicDns).build()
 
     /** Also handed to LiveKit, so its signaling connection resolves the same way. */
-    val client: OkHttpClient get() = if (prefs.forcePublicDns) viaPublicDns else base
+    val client: OkHttpClient get() = when {
+        prefs.forcePublicDns -> viaPublicDns
+        prefs.mode == AppMode.FRAME -> viaSystemDns
+        else -> base
+    }
+
+    /** Requests of a frame in a row that did not reach the server, see [viaSystemDns]. */
+    private val failures = AtomicInteger()
+
+    @Volatile
+    private var localAddresses = emptyList<InetAddress>()
+
+    /**
+     * A frame told not to use public DNS, in a network whose own DNS leads nowhere, could never
+     * load the correction. After a few failures it first tries the addresses public DNS names.
+     */
+    private val viaSystemDns = base.newBuilder()
+        .dns(object : Dns {
+            override fun lookup(hostname: String): List<InetAddress> {
+                val local = runCatching { Dns.SYSTEM.lookup(hostname) }
+                localAddresses = local.getOrDefault(emptyList())
+                if (failures.get() < FAILURES_BEFORE_PUBLIC_DNS) return local.getOrThrow()
+                val public = runCatching { publicDns.lookup(hostname) }.getOrDefault(emptyList())
+                // public first: whoever answers at a wrong local address may fail in ways that end the attempt
+                return (public + localAddresses).distinct().ifEmpty { local.getOrThrow() }
+            }
+        })
+        .addInterceptor { chain ->
+            try {
+                chain.proceed(chain.request())
+            } catch (e: IOException) {
+                failures.incrementAndGet()
+                throw e
+            }
+        }
+        .addNetworkInterceptor { chain ->
+            // back to the local DNS alone as soon as its address works again
+            if (chain.connection()?.route()?.socketAddress?.address in localAddresses) failures.set(0)
+            chain.proceed(chain.request())
+        }
+        .build()
 
     // ---- public ----
 
@@ -134,8 +177,10 @@ class Api(private val prefs: Prefs, cacheDir: File) {
 
     suspend fun signOutDevice() = call<Unit>(request("/api/me").delete().build(), null)
 
-    suspend fun sharePhoto(frameId: String, jpeg: ByteArray) = call<Unit>(
-        request("/api/frames/$frameId/photos").post(jpeg.toRequestBody(JPEG)).build(),
+    suspend fun sharePhoto(frameId: String, jpeg: ByteArray, takenAt: Instant?) = call<Unit>(
+        request("/api/frames/$frameId/photos")
+            .apply { takenAt?.let { header(TAKEN_AT_HEADER, it.toString()) } }
+            .post(jpeg.toRequestBody(JPEG)).build(),
         null,
     )
 
@@ -225,6 +270,7 @@ class Api(private val prefs: Prefs, cacheDir: File) {
     }
 
     private companion object {
+        const val FAILURES_BEFORE_PUBLIC_DNS = 3
         val JSON = "application/json".toMediaType()
         val JPEG = "image/jpeg".toMediaType()
         val EMPTY: RequestBody = ByteArray(0).toRequestBody(null)

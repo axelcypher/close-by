@@ -124,6 +124,8 @@ private fun FrameEditor(
     var nightEnd by remember { mutableStateOf(frame.settings.nightEnd ?: "07:00") }
     var publicDns by remember { mutableStateOf(frame.settings.forcePublicDns) }
     val contacts = remember { frame.contacts.toMutableStateList() }
+    // what the list started from, to tell apart who was hidden here and who joined meanwhile
+    val initialContacts = remember { frame.contacts.map { it.personId }.toSet() }
     var confirm by remember { mutableStateOf<FrameConfirm?>(null) }
 
     val personById = persons.associateBy { it.person.id }
@@ -148,7 +150,11 @@ private fun FrameEditor(
         val entries = contacts.toList()
         actions.perform("Gespeichert, der Rahmen übernimmt es sofort.") {
             app.api.updateFrame(device.id, FrameUpdate(name.trim(), albumId, settings))
-            app.api.setFrameContacts(device.id, entries)
+            // somebody may have accepted an invitation or been removed since the editor was opened
+            val known = app.api.adminPersons().map { it.person.id }.toSet()
+            val current = app.api.adminFrames().find { it.device.id == device.id }?.contacts.orEmpty()
+            val joined = current.filter { now -> now.personId !in initialContacts && entries.none { it.personId == now.personId } }
+            app.api.setFrameContacts(device.id, (entries + joined).filter { it.personId in known })
         }
     }
 
